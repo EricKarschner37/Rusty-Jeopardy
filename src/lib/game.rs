@@ -312,6 +312,9 @@ impl Game {
     }
 
     pub fn cancel_timeout(&mut self) {
+        if let Some(result) = self.state.timeout_result.take() {
+            println!("cancelling timeout for id {}", result.id);
+        }
         self.state.timeout_result = None;
     }
 
@@ -326,10 +329,10 @@ impl Game {
                     let game_lock = game_lock.clone();
                     async move {
                         let mut game = game_lock.write().await;
-                        if let Some(result) = game.state.timeout_result.take() {
+                        if let Some(result) = &game.state.timeout_result {
                             if result.id == id {
                                 game.set_buzzers_open(false, game_lock.clone());
-                                game.state.timeout_result = None;
+                                game.cancel_timeout();
                                 println!("and it was successful");
                             } else {
                                 println!("but the active timeout has id {}", result.id);
@@ -409,9 +412,10 @@ impl Game {
                 let game_lock = game_lock.clone();
                 async move {
                     let mut game = game_lock.write().await;
-                    if let Some(result) = game.state.timeout_result.take() {
+                    if let Some(result) = &game.state.timeout_result {
                         if result.id == id {
                             game.set_buzzers_open(true, game_lock.clone());
+                            game.cancel_timeout();
                             game.send_state();
                         }
                     }

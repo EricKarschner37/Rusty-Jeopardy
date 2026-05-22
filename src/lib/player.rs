@@ -95,6 +95,7 @@ impl Game {
             return;
         }
 
+        println!("player buzzed, so...");
         self.cancel_timeout();
         self.state.buzzers_open = false;
         self.state.buzzed_player = Some(name.to_string());
@@ -187,6 +188,7 @@ impl Game {
     }
 
     fn declare_has_responded(&mut self, player: &str) {
+        println!("player responded, so...");
         self.cancel_timeout();
         if self.mode != GameMode::Hostless {
             return;

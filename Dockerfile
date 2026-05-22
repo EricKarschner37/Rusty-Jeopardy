@@ -1,4 +1,4 @@
-FROM rust:1.82-alpine as builder
+FROM rust:1.86-alpine as builder
 RUN apk add openssl-dev musl-dev openssl-libs-static
 WORKDIR /usr/src/jeopardy
 COPY Cargo.lock ./
@@ -13,6 +13,7 @@ COPY --from=builder /usr/local/cargo/bin/jeopardy /usr/local/bin/jeopardy
 
 ENV JEOPARDY_GAME_ROOT=/games/
 ENV J_GAME_ROOT=/games
+ENV FETCHARDY_HOST=gluetun
 
 ENV PYTHONUNBUFFERED=1
 COPY requirements.txt .

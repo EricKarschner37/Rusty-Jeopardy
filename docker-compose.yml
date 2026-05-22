@@ -6,9 +6,11 @@ services:
     restart: always
     volumes:
       - games:/games
+    environment:
+      - FETCHARDY_HOST=gluetun
 networks:
   default:
-    name: otel
+    name: netwarrk
     external: true
 
 volumes:

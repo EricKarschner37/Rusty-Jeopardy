@@ -29,6 +29,8 @@ struct GameCreatedMessage<'a> {
 
 const DEFAULT_GAME_PREFIX: &str = "games/";
 const GAME_PREFIX_NAME: &str = "JEOPARDY_GAME_ROOT";
+const DEFAULT_FETCHARDY_HOST: &str = "fetchardy";
+const FETCHARDY_HOST_NAME: &str = "FETCHARDY_HOST";
 
 #[derive(Deserialize)]
 struct GameOptions {
@@ -100,7 +102,9 @@ async fn read_game_or_fetch(game_name: String) -> Result<GameDefinition, Box<dyn
         })
         .collect();
 
-    let url = format!("http://fetchardy/{}", &game_name);
+    let fetchardy_host = env::var(FETCHARDY_HOST_NAME).unwrap_or(DEFAULT_FETCHARDY_HOST.to_string());
+
+    let url = format!("http://{}/{}", &fetchardy_host, &game_name);
     let client = reqwest::Client::builder().use_rustls_tls().build();
     let resp = client
         .expect("couldn't unwrap client")
