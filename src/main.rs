@@ -1,5 +1,6 @@
 use crate::lib::AsyncGameList;
 use crate::lib::IdStore;
+use crate::lib::handlers::random;
 use lib::GameMode;
 use lib::{
     handlers::{accept_board, start_game, AsyncIdStore},
@@ -20,6 +21,8 @@ use opentelemetry_semantic_conventions::resource::{
 use opentelemetry_semantic_conventions::SCHEMA_URL;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::env;
+use std::path::Path;
 use tracing::Level;
 use tracing_opentelemetry::OpenTelemetryLayer;
 use tracing_subscriber::layer::SubscriberExt;
@@ -29,6 +32,9 @@ use std::{error::Error, sync::Arc};
 use tokio::sync::RwLock;
 
 use warp::Filter;
+
+const DEFAULT_GAME_PREFIX: &str = "games/";
+const GAME_PREFIX_NAME: &str = "JEOPARDY_GAME_ROOT";
 
 pub mod lib;
 
@@ -189,12 +195,30 @@ async fn main() {
         .and(games_filter.clone())
         .map(accept_board);
 
+    let random_route = warp::path!("api" / "random")
+        .and_then(|| async move {
+            let games_dir = env::var(GAME_PREFIX_NAME).unwrap();// unwrap_or(DEFAULT_GAME_PREFIX.to_string());
+            let res = random(Path::new(&games_dir)).await;
+            println!("{:?}", res);
+            match res {
+                Ok(r) => {
+                    println!("progress!");
+                    match serde_json::to_string(&r) {
+                        Ok(r) => Ok(r),
+                        Err(_) => Err(warp::reject()),
+                    }
+                },
+                Err(_) => Err(warp::reject()),
+            }
+        });
+
     let cors = warp::cors::cors().allow_any_origin();
 
     let http_routes = end_route
         .or(start_route)
         .or(games_route)
         .or(game_route)
+        .or(random_route)
         .with(warp::trace::request());
 
     warp::serve(

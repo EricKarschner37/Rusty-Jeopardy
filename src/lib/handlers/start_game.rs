@@ -60,7 +60,7 @@ pub async fn start_game(
     }
 }
 
-fn read_game(game_path: &Path) -> Result<GameDefinition, Box<dyn Error + Send>> {
+pub fn read_game(game_path: &Path) -> Result<GameDefinition, Box<dyn Error + Send>> {
     let data = fs::read_to_string(game_path);
     let data = match data {
         Ok(string) => string,

@@ -507,8 +507,8 @@ fn set_timeout<F>(timeout: Duration, mut callback: F) -> usize
 where
     F: (FnMut(usize) -> BoxFuture<'static, ()>) + std::marker::Send + 'static,
 {
-    let mut rng = rand::thread_rng();
-    let id: usize = rng.gen();
+    let mut rng = rand::rng();
+    let id: usize = rng.random::<u64>() as usize;
     thread::spawn({
         move || {
             thread::sleep(timeout);
