@@ -272,7 +272,7 @@ impl Game {
         let player = match player {
             Some(p) => p,
             None => {
-                self.state.state_type = StateType::Response;
+                self.state.state_type = StateType::Complete;
                 self.state.buzzed_player = None;
                 self.send_state();
                 return;
@@ -565,6 +565,7 @@ pub enum StateType {
     DailyDouble,
     FinalWager,
     FinalClue,
+    Complete,
 }
 
 impl State {
