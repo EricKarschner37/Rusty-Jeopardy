@@ -63,6 +63,7 @@ struct GameDetails {
     players: Vec<String>,
     categories: Vec<String>,
     mode: GameMode,
+    j_archive_id: usize,
 }
 
 fn resource() -> Resource {
@@ -165,10 +166,12 @@ async fn main() {
             let players = game.state.players.keys().map(|s| s.to_owned()).collect();
             let categories = round.get_categories();
             let mode = game.mode.clone();
+            let j_archive_id = game.j_archive_id.clone();
             let resp = GameDetails {
                 players,
                 categories,
                 mode,
+                j_archive_id,
             };
             match serde_json::to_string(&resp) {
                 Ok(s) => Ok(s),

@@ -134,6 +134,7 @@ pub struct Game {
     pub board_tx: Option<mpsc::UnboundedSender<Message>>,
     pub created: u128,
     pub mode: GameMode,
+    pub j_archive_id: usize,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]

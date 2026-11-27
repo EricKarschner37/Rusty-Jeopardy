@@ -162,6 +162,7 @@ async fn create_game(games: AsyncGameList, num: usize, id: String, options: Game
         rounds: game_def.rounds,
         created: timestamp,
         mode: options.mode,
+        j_archive_id: num,
     };
 
     games.insert(id.clone(), Some(Arc::new(RwLock::new(game))));
