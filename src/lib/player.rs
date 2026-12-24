@@ -1,8 +1,8 @@
-use std::{cmp, default, sync::Arc};
+use std::{cmp, default, sync::Arc, time::Duration};
 
 use futures_util::{SinkExt, StreamExt, TryFutureExt};
 use serde::{Deserialize, Serialize};
-use tokio::sync::{mpsc, RwLock};
+use tokio::{sync::{RwLock, mpsc, watch}, time::timeout};
 use warp::ws::{Message, WebSocket};
 
 use super::{
@@ -17,6 +17,8 @@ pub struct Player {
     pub name: String,
     #[serde(skip_serializing)]
     pub tx: Option<mpsc::UnboundedSender<Message>>,
+    #[serde(skip_serializing)]
+    pub pong_rx: watch::Receiver<Option<Message>>,
     pub balance: i32,
     #[serde(skip_serializing)]
     pub did_auth: bool,
@@ -48,16 +50,39 @@ struct PlayerInputResponseMessage {
     reason: String,
 }
 
+#[derive(Serialize)]
+struct PlayerConflictMessage {
+    message: String,
+}
+
 impl Game {
-    fn register_player(
+    async fn register_player(
         &mut self,
         name: &str,
         tx: mpsc::UnboundedSender<Message>,
+        pong_rx: watch::Receiver<Option<Message>>
     ) -> Result<(), ()> {
         let name = name.to_owned();
-        if self.state.players.contains_key(&name) {
-            if let Some(Some(_tx)) = self.state.players.get(&name).map(|p| &p.tx) {
-                return Err(());
+        if let Some(player) = self.state.players.get(&name) {
+            if let Some(existing_tx) = &player.tx {
+                let conflict_message = PlayerConflictMessage {
+                    message: "conflict".to_string(),
+                };
+                tx.send(Message::text(serde_json::to_string(&conflict_message).unwrap()));
+                existing_tx.send(Message::ping(Vec::new())).unwrap();
+
+                let mut existing_pong_rx = player.pong_rx.clone();
+
+                let handle = tokio::spawn(async move {
+                    timeout(Duration::from_secs(3), async move {
+                    
+                        existing_pong_rx.wait_for(|it| it.is_some());
+                    })
+                });
+
+                if handle.await.is_ok() {
+                    return Err(());
+                }
             }
 
             self.state
@@ -72,6 +97,7 @@ impl Game {
                 Player {
                     name,
                     tx: Some(tx),
+                    pong_rx,
                     balance: 0,
                     did_auth: false,
                 },
@@ -95,7 +121,6 @@ impl Game {
             return;
         }
 
-        println!("player buzzed, so...");
         self.cancel_timeout();
         self.state.buzzers_open = false;
         self.state.buzzed_player = Some(name.to_string());
@@ -230,8 +255,14 @@ pub async fn player_connected(games: AsyncGameList, lobby_id: String, ws: WebSoc
         }
     };
     let (mut ws_tx, mut ws_rx) = ws.split();
+    // the Game _sends_ messages over tx that this loop _receives_ over tx
+    // and then sends over the websocket (ws_tx)
     let (tx, rx) = mpsc::unbounded_channel();
     let mut rx = UnboundedReceiverStream::new(rx);
+    // this loop _receives_ pongs from the websocket (ws_rx), then _sends_
+    // them over pong_tx, and the Game _receives_ them over pong_rx
+    // (used for aliveness checks)
+    let (pong_tx, pong_rx) = watch::channel(None);
 
     if let Some(result) = ws_rx.next().await {
         let msg = match result {
@@ -272,7 +303,7 @@ pub async fn player_connected(games: AsyncGameList, lobby_id: String, ws: WebSoc
         let player_name = m.name;
         {
             let mut game = game_lock.write().await;
-            if let Err(_) = game.register_player(&player_name, tx) {
+            if let Err(_) = game.register_player(&player_name, tx, pong_rx).await {
                 return;
             }
             game.send_state();
@@ -286,6 +317,20 @@ pub async fn player_connected(games: AsyncGameList, lobby_id: String, ws: WebSoc
                     break;
                 }
             };
+
+            if msg.is_close() {
+                game_lock
+                    .write()
+                    .await
+                    .player_disconnected(player_name.clone());
+                break;
+            }
+
+            if msg.is_pong() {
+                pong_tx.send(Some(msg));
+                pong_tx.send(None);
+                continue;
+            }
 
             let txt = match msg.to_str() {
                 Ok(s) => s,
