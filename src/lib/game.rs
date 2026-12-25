@@ -6,7 +6,7 @@ use futures::executor::block_on;
 use futures_util::{future::BoxFuture, FutureExt};
 use rand::Rng;
 use serde::{Deserialize, Serialize, ser::SerializeStruct};
-use tokio::sync::{mpsc, RwLock};
+use tokio::sync::{RwLock, mpsc, watch};
 use warp::ws::Message;
 
 use super::player::Player;
@@ -127,11 +127,17 @@ impl Round for RoundType {
 }
 
 #[derive(Debug)]
+pub struct SingletonConn {
+    pub ws_tx: mpsc::UnboundedSender<Message>,
+    pub pong_rx: watch::Receiver<Option<Message>>,
+}
+
+#[derive(Debug)]
 pub struct Game {
     pub rounds: Vec<RoundType>,
     pub state: State,
-    pub host_tx: Option<mpsc::UnboundedSender<Message>>,
-    pub board_tx: Option<mpsc::UnboundedSender<Message>>,
+    pub host: Option<SingletonConn>,
+    pub board: Option<SingletonConn>,
     pub created: u128,
     pub mode: GameMode,
     pub j_archive_id: usize,
@@ -227,14 +233,14 @@ impl Game {
     }
 
     fn send_to_host(&self, msg: Message) {
-        if let Some(tx) = self.host_tx.as_ref() {
-            let _ = tx.send(msg);
+        if let Some(host) = &self.host {
+            let _ = host.ws_tx.send(msg);
         }
     }
 
     fn send_to_board(&self, msg: Message) {
-        if let Some(tx) = self.board_tx.as_ref() {
-            let _ = tx.send(msg.clone());
+        if let Some(board) = &self.board {
+            let _ = board.ws_tx.send(msg.clone());
         }
     }
 

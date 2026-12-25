@@ -1,8 +1,12 @@
+use std::time::Duration;
+
 use futures_util::{SinkExt, StreamExt, TryFutureExt};
 use serde::Deserialize;
-use tokio::sync::mpsc::{self, UnboundedSender};
+use tokio::{sync::{mpsc::{self, UnboundedSender}, watch}, time::timeout};
 use tokio_stream::wrappers::UnboundedReceiverStream;
 use warp::ws::{Message, WebSocket};
+
+use crate::lib::game::SingletonConn;
 
 use super::{
     game::{BaseMessage, PlayerMessage, RevealMessage, RoundType, StateType},
@@ -27,7 +31,9 @@ pub async fn host_connected(games: AsyncGameList, lobby_id: String, ws: WebSocke
     let (tx, rx) = mpsc::unbounded_channel();
     let mut rx = UnboundedReceiverStream::new(rx);
 
-    if game_lock.write().await.host_connected(tx).is_err() {
+    let (pong_tx, pong_rx) = watch::channel(None);
+
+    if game_lock.write().await.host_connected(tx, pong_rx).await.is_err() {
         // There is already a host connected
         ws_tx.send(Message::close()).await;
         return;
@@ -120,21 +126,41 @@ pub async fn host_connected(games: AsyncGameList, lobby_id: String, ws: WebSocke
     game_lock.write().await.host_disconnected();
 }
 
+enum ConnectError {
+    Conflict,
+}
+
 impl Game {
-    fn host_connected(&mut self, tx: UnboundedSender<Message>) -> Result<(), ()> {
-        if self.host_tx.is_some() {
-            Err(())
-        } else {
-            self.host_tx = Some(tx);
-            self.send_state();
-            Ok(())
+    async fn host_connected(&mut self, tx: UnboundedSender<Message>, pong_rx: watch::Receiver<Option<Message>>) -> Result<(), ConnectError> {
+        if let Some(host) = &self.host {
+            let existing_tx = &host.ws_tx;
+            // If pinging the existing ws fails, we'll consider it dead
+            if existing_tx.send(Message::ping(Vec::new())).is_ok() {
+                let mut existing_pong_rx = host.pong_rx.clone();
+                let handle = tokio::spawn(async move {
+                    timeout(Duration::from_secs(3), async move {
+                        existing_pong_rx.wait_for(|it| it.is_some());
+                    })
+                });
+                if handle.await.is_ok() {
+                    return Err(ConnectError::Conflict);
+                }
+            }
         }
+        self.host = Some(SingletonConn {
+            ws_tx: tx,
+            pong_rx: pong_rx,
+        });
+
+        self.send_state();
+        Ok(())
+        
     }
     fn host_disconnected(&mut self) {
-        if let Some(tx) = &self.host_tx {
-            tx.send(Message::close());
+        if let Some(host) = &self.host {
+            host.ws_tx.send(Message::close());
         }
-        self.host_tx = None;
+        self.host = None;
     }
 
     fn player(&mut self, player: String) {

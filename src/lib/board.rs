@@ -1,12 +1,12 @@
-use std::cmp;
+use std::{cmp, time::Duration};
 
 use futures_util::{SinkExt, StreamExt, TryFutureExt};
 use rand::seq::{IteratorRandom, SliceRandom};
 use serde::Deserialize;
-use tokio::sync::mpsc::{self, UnboundedSender};
+use tokio::{sync::{mpsc::{self, UnboundedSender}, watch}, time::timeout};
 use warp::ws::{Message, WebSocket};
 
-use crate::lib::Player;
+use crate::lib::{Player, game::SingletonConn};
 
 use super::{
     game::{BaseMessage, PlayerMessage, RevealMessage, RoundType, StateType},
@@ -27,22 +27,38 @@ struct RandomizeActivePlayerMessage {
 }
 
 impl Game {
-    fn board_connected(&mut self, tx: UnboundedSender<Message>) -> Result<(), ()> {
-        if self.board_tx.is_some() {
-            println!("attempted to connect board, but there's already ony connected");
-            Err(())
-        } else {
-            println!("connecting board");
-            self.board_tx = Some(tx);
-            Ok(())
+    async fn board_connected(&mut self, tx: UnboundedSender<Message>, pong_rx: watch::Receiver<Option<Message>>) -> Result<(), ()> {
+        if let Some(board) = &self.board {
+            println!("attempted to connect board, but there's already ony connected. Pinging existing connection...");
+            if board.ws_tx.send(Message::ping(Vec::new())).is_ok() {
+                let mut existing_pong_rx = board.pong_rx.clone();
+
+                let handle = tokio::spawn(async move {
+                    timeout(Duration::from_secs(3), async move {
+                        existing_pong_rx.wait_for(|it| it.is_some());
+                    })
+                });
+                if handle.await.is_ok() {
+                    return Err(());
+                }
+            }
         }
+
+        println!("connecting board");
+        self.board = Some(SingletonConn {
+            ws_tx: tx,
+            pong_rx: pong_rx,
+        });
+        self.send_state();
+
+        Ok(())
     }
     fn board_disconnected(&mut self) {
         println!("removing board socket");
-        if let Some(tx) = &self.board_tx {
-            tx.send(Message::close());
+        if let Some(board) = &self.board {
+            board.ws_tx.send(Message::close());
         }
-        self.board_tx = None;
+        self.board = None;
         self.send_state();
     }
 
@@ -99,7 +115,9 @@ pub async fn board_connected(games: AsyncGameList, lobby_id: String, ws: WebSock
     let (tx, rx) = mpsc::unbounded_channel();
     let mut rx = UnboundedReceiverStream::new(rx);
 
-    if game_lock.write().await.board_connected(tx).is_err() {
+    let (pong_tx, pong_rx) = watch::channel(None);
+
+    if game_lock.write().await.board_connected(tx, pong_rx).await.is_err() {
         // There is already a board connected
         ws_tx.send(Message::close()).await;
         return;
@@ -130,6 +148,11 @@ pub async fn board_connected(games: AsyncGameList, lobby_id: String, ws: WebSock
                 break;
             }
         };
+
+        if msg.is_pong() {
+            pong_tx.send(Some(msg.clone()));
+            pong_tx.send(None);
+        }
 
         let txt = match msg.to_str() {
             Ok(s) => s,

@@ -157,8 +157,8 @@ async fn create_game(games: AsyncGameList, num: usize, id: String, options: Game
 
     let game = Game {
         state: State::new(&game_def.rounds[0]),
-        host_tx: None,
-        board_tx: None,
+        host: None,
+        board: None,
         rounds: game_def.rounds,
         created: timestamp,
         mode: options.mode,

@@ -51,7 +51,7 @@ struct PlayerInputResponseMessage {
 }
 
 #[derive(Serialize)]
-struct PlayerConflictMessage {
+struct ConflictMessage {
     message: String,
 }
 
@@ -65,7 +65,7 @@ impl Game {
         let name = name.to_owned();
         if let Some(player) = self.state.players.get(&name) {
             if let Some(existing_tx) = &player.tx {
-                let conflict_message = PlayerConflictMessage {
+                let conflict_message = ConflictMessage {
                     message: "conflict".to_string(),
                 };
                 tx.send(Message::text(serde_json::to_string(&conflict_message).unwrap()));
