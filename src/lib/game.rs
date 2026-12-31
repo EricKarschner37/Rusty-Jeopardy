@@ -2,12 +2,14 @@ use std::{
     cmp, collections::{HashMap, HashSet}, sync::Arc, thread::{self}, time::{Duration, SystemTime}
 };
 
-use futures::executor::block_on;
-use futures_util::{future::BoxFuture, FutureExt};
+
+use futures::{StreamExt, TryFutureExt, executor::block_on};
+use futures_util::{future::BoxFuture, FutureExt, SinkExt};
 use rand::Rng;
 use serde::{Deserialize, Serialize, ser::SerializeStruct};
-use tokio::sync::{RwLock, mpsc, watch};
-use warp::ws::Message;
+use tokio::{sync::{RwLock, mpsc, watch}, task::JoinHandle, time::timeout};
+use tokio_stream::wrappers::UnboundedReceiverStream;
+use warp::{filters::ws::WebSocket, ws::Message};
 
 use super::player::Player;
 
@@ -126,18 +128,115 @@ impl Round for RoundType {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct SingletonConn {
     pub ws_tx: mpsc::UnboundedSender<Message>,
+    pub pong_tx: watch::Sender<Option<Message>>,
     pub pong_rx: watch::Receiver<Option<Message>>,
+    pub into_ws_thread_handle: JoinHandle<()>,
+    pub from_ws_thread_handle: JoinHandle<()>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Connection {
+    conn: Option<SingletonConn>,
+}
+
+impl Connection {
+    pub fn new() -> Self {
+        Self {
+            conn: None,
+        }
+    }
+
+    pub async fn is_active(&self) -> bool {
+        if let Some(mut conn) = &mut self.conn {
+            conn.ws_tx.send(Message::ping(Vec::new()));
+            let handle = tokio::spawn(async move {
+                timeout(Duration::from_secs(2), async move {
+                    conn.pong_rx.wait_for(|it| it.is_some());
+                })
+            });
+            if handle.await.is_ok() {
+                // timeout returns an Ok if the callback halts before the time elapses,
+                // and Err otherwise. So if the result is Ok, then the client returned a
+                // pong to our message and is still active.
+                return true;
+            }
+        }
+
+        // Either conn is None (we _know_ there's no connection), or we didn't get a Pong
+        // back. Either way, we'll consider the connection inactive
+        return false;
+    }
+
+
+    pub async fn initiate<F: AsyncFn(Message)>(&mut self, ws: WebSocket, handle_message: F) -> Result<(), ()> {
+        if self.is_active().await {
+            return Err(());
+        }
+        
+        let (pong_tx, pong_rx) = watch::channel(None);
+        let (mut ws_tx, mut ws_rx) = ws.split();
+
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut rx = UnboundedReceiverStream::new(rx);
+
+        let into_ws_thread_handle = tokio::spawn(async move {
+            while let Some(message) = rx.next().await { 
+                ws_tx
+                    .send(message)
+                    .unwrap_or_else(|e| {
+                        eprintln!("websocket send error: {}", e);
+                    })
+                    .await;
+                }
+        });
+
+        let from_ws_thread_handle = tokio::spawn(async move {
+            while let Some(msg) = ws_rx.next().await {
+                let msg = match msg {
+                    Ok(m) => m,
+                    Err(_) => continue,
+                };
+
+                if msg.is_close() {
+                    break;
+                }
+
+                if msg.is_pong() {
+                    pong_tx.send(Some(msg));
+                    pong_tx.send(None);
+                }
+
+                handle_message(msg);
+            }
+        });
+
+        self.conn = Some(SingletonConn {
+            ws_tx: tx,
+            pong_tx,
+            pong_rx,
+            into_ws_thread_handle,
+            from_ws_thread_handle,
+        });
+        Ok(())
+    }
+
+    pub fn close(&mut self) {
+        if let Some(conn) = &self.conn {
+            conn.ws_tx.send(Message::close());
+        }
+        self.conn = None;
+    }
 }
 
 #[derive(Debug)]
 pub struct Game {
     pub rounds: Vec<RoundType>,
     pub state: State,
-    pub host: Option<SingletonConn>,
-    pub board: Option<SingletonConn>,
+    pub host: Connection,
+    pub board: Connection,
     pub created: u128,
     pub mode: GameMode,
     pub j_archive_id: usize,
@@ -233,14 +332,14 @@ impl Game {
     }
 
     fn send_to_host(&self, msg: Message) {
-        if let Some(host) = &self.host {
-            let _ = host.ws_tx.send(msg);
+        if let Some(conn) = &self.host.conn {
+            let _ = conn.ws_tx.send(msg);
         }
     }
 
     fn send_to_board(&self, msg: Message) {
-        if let Some(board) = &self.board {
-            let _ = board.ws_tx.send(msg.clone());
+        if let Some(conn) = &self.board.conn {
+            let _ = conn.ws_tx.send(msg.clone());
         }
     }
 

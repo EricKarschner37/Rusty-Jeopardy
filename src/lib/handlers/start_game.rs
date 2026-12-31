@@ -1,3 +1,4 @@
+use crate::lib::game::Connection;
 use crate::lib::game::GameMode;
 use crate::lib::AsyncGameList;
 use crate::Error;
@@ -157,8 +158,8 @@ async fn create_game(games: AsyncGameList, num: usize, id: String, options: Game
 
     let game = Game {
         state: State::new(&game_def.rounds[0]),
-        host: None,
-        board: None,
+        host: Connection::new(),
+        board: Connection::new(),
         rounds: game_def.rounds,
         created: timestamp,
         mode: options.mode,

@@ -6,7 +6,7 @@ use serde::Deserialize;
 use tokio::{sync::{mpsc::{self, UnboundedSender}, watch}, time::timeout};
 use warp::ws::{Message, WebSocket};
 
-use crate::lib::{Player, game::SingletonConn};
+use crate::lib::{Player, game::{Connection, SingletonConn}};
 
 use super::{
     game::{BaseMessage, PlayerMessage, RevealMessage, RoundType, StateType},
@@ -27,39 +27,8 @@ struct RandomizeActivePlayerMessage {
 }
 
 impl Game {
-    async fn board_connected(&mut self, tx: UnboundedSender<Message>, pong_rx: watch::Receiver<Option<Message>>) -> Result<(), ()> {
-        if let Some(board) = &self.board {
-            println!("attempted to connect board, but there's already ony connected. Pinging existing connection...");
-            if board.ws_tx.send(Message::ping(Vec::new())).is_ok() {
-                let mut existing_pong_rx = board.pong_rx.clone();
-
-                let handle = tokio::spawn(async move {
-                    timeout(Duration::from_secs(3), async move {
-                        existing_pong_rx.wait_for(|it| it.is_some());
-                    })
-                });
-                if handle.await.is_ok() {
-                    return Err(());
-                }
-            }
-        }
-
-        println!("connecting board");
-        self.board = Some(SingletonConn {
-            ws_tx: tx,
-            pong_rx: pong_rx,
-        });
-        self.send_state();
-
-        Ok(())
-    }
     fn board_disconnected(&mut self) {
-        println!("removing board socket");
-        if let Some(board) = &self.board {
-            board.ws_tx.send(Message::close());
-        }
-        self.board = None;
-        self.send_state();
+        self.board.close()
     }
 
     fn next_round(&mut self) {
@@ -111,59 +80,13 @@ pub async fn board_connected(games: AsyncGameList, lobby_id: String, ws: WebSock
             return;
         }
     };
-    let (mut ws_tx, mut ws_rx) = ws.split();
-    let (tx, rx) = mpsc::unbounded_channel();
-    let mut rx = UnboundedReceiverStream::new(rx);
 
-    let (pong_tx, pong_rx) = watch::channel(None);
-
-    if game_lock.write().await.board_connected(tx, pong_rx).await.is_err() {
-        // There is already a board connected
-        ws_tx.send(Message::close()).await;
-        return;
-    }
-
-    tokio::task::spawn(async move {
-        while let Some(message) = rx.next().await {
-            ws_tx
-                .send(message)
-                .unwrap_or_else(|e| {
-                    eprintln!("websocket send error: {}", e);
-                })
-                .await;
-        }
-    });
-
-    {
-        let game = game_lock.read().await;
-        game.send_categories();
-        game.send_state();
-    }
-
-    while let Some(message) = ws_rx.next().await {
-        let msg = match message {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("Websocket error: {}", e);
-                break;
-            }
-        };
-
-        if msg.is_pong() {
-            pong_tx.send(Some(msg.clone()));
-            pong_tx.send(None);
-        }
-
+    let res = game_lock.write().await.board.initiate(ws, async |msg: Message| {
         let txt = match msg.to_str() {
             Ok(s) => s,
             Err(_) => {
-                if msg.is_close() {
-                    println!("board client disconnected");
-                    game_lock.write().await.board_disconnected();
-                    break;
-                }
                 eprintln!("Received non-text Websocket message");
-                continue;
+                return;
             }
         };
 
@@ -171,7 +94,7 @@ pub async fn board_connected(games: AsyncGameList, lobby_id: String, ws: WebSock
             Ok(m) => m,
             Err(e) => {
                 eprintln!("Deserialization Error: {}", e);
-                break;
+                return;
             }
         };
 
@@ -189,7 +112,7 @@ pub async fn board_connected(games: AsyncGameList, lobby_id: String, ws: WebSock
                     Ok(m) => m,
                     Err(e) => {
                         eprintln!("Deserialization Error: {}", e);
-                        continue;
+                        return;
                     }
                 };
 
@@ -200,7 +123,7 @@ pub async fn board_connected(games: AsyncGameList, lobby_id: String, ws: WebSock
                     Ok(m) => m,
                     Err(e) => {
                         eprintln!("Deserialization Error: {}", e);
-                        continue;
+                        return;
                     }
                 };
 
@@ -211,7 +134,7 @@ pub async fn board_connected(games: AsyncGameList, lobby_id: String, ws: WebSock
                     Ok(m) => m,
                     Err(e) => {
                         eprintln!("Deserialization Error: {}", e);
-                        continue;
+                        return;
                     }
                 };
 
@@ -225,7 +148,7 @@ pub async fn board_connected(games: AsyncGameList, lobby_id: String, ws: WebSock
             _ => {}
         };
         game.send_state();
-    }
+    });
 
     game_lock.write().await.board_disconnected();
 }
